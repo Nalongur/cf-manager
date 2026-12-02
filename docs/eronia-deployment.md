@@ -44,11 +44,22 @@
 
 ## 首次登录
 
-打开 `https://console.eronia.one/admin/`，用已获准的邮箱完成 Cloudflare Access 一次性验证码登录。CF Manager 随后会显示应用密码输入框。当前 Windows 用户可在自己的 PowerShell 执行下面两行，将应用密码临时复制到剪贴板。粘贴到 CF Manager 后可运行 `Set-Clipboard -Value ''` 清除剪贴板当前内容。
+打开 `https://console.eronia.one/admin/`，用已获准的邮箱完成 Cloudflare Access 一次性验证码登录。CF Manager 随后会显示应用密码输入框。请用保存恢复文件时的 Windows 用户，在自己的 PowerShell 整段执行以下命令。成功时只显示提示，应用密码进入剪贴板。粘贴到 CF Manager 后可运行 `Set-Clipboard -Value ''` 清除剪贴板当前内容。
 
 ```powershell
-$saved = Get-Content (Join-Path $env:LOCALAPPDATA 'Eronia/CFManager/production-credentials.json') -Raw | ConvertFrom-Json
-([PSCredential]::new('cf-manager', (ConvertTo-SecureString $saved.ERONIA_API_SECRET))).GetNetworkCredential().Password | Set-Clipboard
+& {
+    $ErrorActionPreference = 'Stop'
+    $path = Join-Path $env:LOCALAPPDATA 'Eronia\CFManager\production-credentials.json'
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        throw "找不到 CF Manager 加密恢复文件：$path"
+    }
+    $saved = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+    $secure = ConvertTo-SecureString -String $saved.ERONIA_API_SECRET
+    $password = ([PSCredential]::new('cf-manager', $secure)).GetNetworkCredential().Password
+    if ($password -cnotmatch '^[0-9a-f]{64}$') { throw '应用密码恢复验证失败。' }
+    Set-Clipboard -Value $password
+    Write-Output 'CF Manager 应用密码已复制到剪贴板。'
+}
 ```
 
 在 Accounts 新增账户时选择 API Token，仅启用 DNS 功能，将独立 DNS 只读 Token 填入该界面。运行「测试连接」，再检查 DNS 页是否能读取 `eronia.one` 的现有记录。
