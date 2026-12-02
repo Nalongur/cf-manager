@@ -6,7 +6,7 @@
 
 - 基线是上游正式版 `2.4.4`，Commit `c931261fdc56c8d3783b4429e191f93b3b0430b8`。个人 Fork 的部署标签 `eronia-prod-2.4.4-1` 固定于 `ad7308868aca6891a9222a36faf4914d9aad344d`。[正式发行版](https://github.com/hefy2027/cf-manager/releases/tag/2.4.4) · [部署标签](https://github.com/Nalongur/cf-manager/tree/eronia-prod-2.4.4-1)
 - 按上游方案使用 Cloudflare Pages Direct Upload，包含 Vue 前端、Hono Pages Functions、D1 `DB` 绑定和 Workers KV `KV` 绑定。Cloudflare Access 覆盖整个主机，CF Manager 使用独立 `API_SECRET` 进行应用级认证。[上游部署说明](https://github.com/hefy2027/cf-manager/blob/2.4.4/docs/deploy.md)
-- 仅允许业主身份进入。AI 和 Browser Rendering 模块保留，`/v1` 与 `/api/v1` 同样受 Access 保护。初始运行账户计划仅给 DNS 只读权限，令牌摘要已准备好，待本人创建并添加到应用。
+- 仅允许业主身份进入。AI 和 Browser Rendering 模块保留，`/v1` 与 `/api/v1` 同样受 Access 保护。已接入独立运行账户 `Eronia DNS Read Only`，套餐为 Free，仅为该账户启用 DNS Management。
 
 ## 账单与免费层
 
@@ -41,6 +41,7 @@
 - [首次部署](https://github.com/Nalongur/cf-manager/actions/runs/46823504332) 成功应用全部 9 项迁移并创建 KV。[同版本重部署](https://github.com/Nalongur/cf-manager/actions/runs/46823825950) 复用同一 D1 和 KV，9 项迁移全部识别为已应用，新增 0 项。此时尚无用户录入的账户数据供重部署对照。
 - 重部署后，`console.eronia.one`、`eronia-cf-manager.pages.dev` 和实际发布哈希 `d7a74950.eronia-cf-manager.pages.dev`、`4fc68aee.eronia-cf-manager.pages.dev` 均通过默认 TLS 证书校验。四个主机的 `/admin/`、`/api/health`、`/api/accounts`、`/v1/models`、`/api/v1/models` 共 20 个无凭据请求均返回 `302` 到该租户的 Cloudflare Access 登录页。
 - 重部署后复核主站、MII、NaCL、Render 门户均为 HTTPS `200`，`www.eronia.one` 仍 `301` 至主站。生产发布期间在 Cloudflare Billing 确认仍为全部三个免费订阅，本次未启用付费服务。
+- 2026-12-02 实测 CF Manager 的账户状态为 `Active`，单账户测试返回 `Connection test successful`。DNS 页面成功读取 `eronia.one` 的 10 条记录，含 5 条 CNAME、3 条 MX、2 条 TXT。确认可读 `console`、`www`、`mii` 和 `nacl`。验收未执行 DNS 写入。独立令牌有效期为 90 天，实际到期日以 Cloudflare 令牌管理页面为准。
 
 ## 首次登录
 
@@ -71,4 +72,4 @@
 - 升级时先 `git fetch` 上游和标签，查发布记录、安全公告、工作流变更、依赖锁和 D1 迁移。以已审查提交构建，保存部署 ID、应用基线 SHA 和本地安全补丁 SHA。避免自动同步直接触发生产部署。关注 Pages Functions、KV、D1 和 Zero Trust 的实际配额与账户账单。[Workers 定价](https://developers.cloudflare.com/workers/platform/pricing/) · [D1 定价](https://developers.cloudflare.com/d1/platform/pricing/)
 - 升级前从 D1 取 Time Travel bookmark 并定期导出到受保护的备份位置。Free 的 Time Travel 窗口为 7 天。KV 检查实际键用途，需要保留的配置另行导出。出现发布问题时先用上一 Pages 生产部署回滚应用并验证旧代码兼容当前 schema。需要回退数据时先判断会丢失哪些上线后写入，优先在隔离数据库演练恢复，再由用户明确授权生产恢复。[D1 Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/) · [Pages 回滚](https://developers.cloudflare.com/pages/configuration/rollbacks/)
 
-待本人完成首次登录后，继续验收已登录管理界面、语言主题、实际 Cloudflare 账户连接与 DNS 只读。用户数据有写入后，再在下次授权部署时对照验证账户与设置保留。
+实际 Cloudflare 账户连接和 DNS 只读已通过。语言和主题切换、账户加入后的重部署数据保留仍待实测。
