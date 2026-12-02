@@ -1,0 +1,171 @@
+name: Deploy Eronia CF Manager
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: 'Verify the build, prepare the empty Pages project, or publish a reviewed tag'
+        type: choice
+        options:
+          - verify
+          - prepare
+          - publish
+        default: verify
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eronia-cf-manager-deployment
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: inputs.operation == 'prepare' && github.repository == 'Nalongur/cf-manager' && startsWith(github.ref, 'refs/tags/eronia-prod-')
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Prepare the empty Pages project
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.ERONIA_CF_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CF_ACCOUNT_ID }}
+        run: |
+          node --input-type=module <<'JS'
+          const { CLOUDFLARE_API_TOKEN: token, CLOUDFLARE_ACCOUNT_ID: account } = process.env;
+          if (!token || !/^[a-f0-9]{32}$/.test(account)) throw new Error('Configure the deployment API token and account ID');
+          const name = 'eronia-cf-manager';
+          const endpoint = `https://api.cloudflare.com/client/v4/accounts/${account}/pages/projects`;
+          const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+          const request = (url, options = {}) => fetch(url, { headers, signal: AbortSignal.timeout(15000), ...options });
+          let response = await request(`${endpoint}/${name}`);
+          if (response.status === 404) {
+            response = await request(endpoint, {
+              method: 'POST', body: JSON.stringify({ name, production_branch: 'main' }),
+            });
+          }
+          const body = await response.json();
+          if (!response.ok || !body.success) {
+            const codes = body.errors?.map(error => error.code).join(',') || 'none';
+            throw new Error(`Pages project preparation failed (HTTP ${response.status}, Cloudflare codes ${codes})`);
+          }
+          const project = body.result;
+          if (project?.name !== name || project.production_branch !== 'main' || project.source ||
+              !/^[a-z0-9-]+\.pages\.dev$/.test(project.subdomain)) {
+            throw new Error('Existing project does not match the expected Direct Upload configuration');
+          }
+          console.log(`Pages project ready: ${project.subdomain}`);
+          JS
+
+  build:
+    if: inputs.operation != 'prepare'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '24.16.0'
+      - name: Install locked dependencies
+        run: |
+          npm ci --prefix worker --no-audit
+          npm ci --prefix frontend --no-audit
+      - name: Build and test
+        run: |
+          npm run build --prefix worker
+          npm run typecheck --prefix worker
+          npm test --prefix worker
+      - name: Upload Pages bundle
+        if: inputs.operation == 'publish'
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: eronia-pages
+          path: worker/public/
+          if-no-files-found: error
+          retention-days: 1
+
+  deploy:
+    if: inputs.operation == 'publish' && github.repository == 'Nalongur/cf-manager' && startsWith(github.ref, 'refs/tags/eronia-prod-')
+    needs: build
+    runs-on: ubuntu-latest
+    environment: production
+    env:
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '24.16.0'
+      - name: Install Wrangler
+        run: |
+          npm ci --prefix .github/deploy-tools --ignore-scripts --no-audit
+          printf '%s\n' "$PWD/.github/deploy-tools/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Check Wrangler version
+        run: wrangler --version
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: eronia-pages
+          path: worker/public
+      - name: Verify credentials and Access protection
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.ERONIA_CF_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CF_ACCOUNT_ID }}
+          ACCESS_TEAM_DOMAIN: ${{ vars.CF_ACCESS_TEAM_DOMAIN }}
+          ENCRYPTION_KEY: ${{ secrets.ERONIA_ENCRYPTION_KEY }}
+          API_SECRET: ${{ secrets.ERONIA_API_SECRET }}
+        run: |
+          node --input-type=module <<'JS'
+          const env = process.env;
+          if (!env.CLOUDFLARE_API_TOKEN || !/^[a-f0-9]{32}$/.test(env.CLOUDFLARE_ACCOUNT_ID)) {
+            throw new Error('Configure the deployment API token and Cloudflare account ID');
+          }
+          if (![env.ENCRYPTION_KEY, env.API_SECRET].every(value => /^[a-fA-F0-9]{64}$/.test(value)) ||
+              env.ENCRYPTION_KEY.toLowerCase() === env.API_SECRET.toLowerCase()) {
+            throw new Error('Configure two distinct 32-byte hex secrets');
+          }
+          if (!/^[a-z0-9-]+\.cloudflareaccess\.com$/.test(env.ACCESS_TEAM_DOMAIN)) {
+            throw new Error('Configure the verified Cloudflare Access team domain');
+          }
+
+          const project = await fetch(
+            `https://api.cloudflare.com/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/pages/projects/eronia-cf-manager`,
+            { headers: { Authorization: `Bearer ${env.CLOUDFLARE_API_TOKEN}` }, signal: AbortSignal.timeout(15000) },
+          );
+          if (!project.ok) throw new Error(`The preconfigured Pages project could not be verified (${project.status})`);
+          const details = (await project.json()).result;
+          if (!details || !/^[a-z0-9-]+\.pages\.dev$/.test(details.subdomain) || details.production_branch !== 'main') {
+            throw new Error('The Pages project hostname or production branch did not match');
+          }
+
+          for (const host of ['console.eronia.one', details.subdomain]) {
+            for (const path of ['/admin/', '/api/accounts']) {
+              const url = `https://${host}${path}`;
+              const response = await fetch(url, {
+                headers: { 'User-Agent': 'Eronia-CF-Manager-Deploy/1.0' },
+                redirect: 'manual', signal: AbortSignal.timeout(15000),
+              });
+              const location = response.headers.get('location');
+              const login = location && new URL(location, url);
+              if (response.status !== 302 || login?.protocol !== 'https:' || login.hostname !== env.ACCESS_TEAM_DOMAIN ||
+                  !login.pathname.startsWith('/cdn-cgi/access/login/')) {
+                throw new Error(`Owner Access login could not be verified for ${host}${path}`);
+              }
+            }
+          }
+          JS
+      - name: Apply upstream schema and deploy the reviewed Pages bundle
+        uses: ./.github/actions/deploy-cf
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.ERONIA_CF_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CF_ACCOUNT_ID }}
+          ENCRYPTION_KEY: ${{ secrets.ERONIA_ENCRYPTION_KEY }}
+          API_SECRET: ${{ secrets.ERONIA_API_SECRET }}
+        with:
+          project_name: eronia-cf-manager
+          d1_database_name: eronia-cf-manager
+          kv_namespace_name: eronia-cf-manager
+          demo_mode: 'false'
+          full_wipe: 'false'
+          prebuilt: 'true'

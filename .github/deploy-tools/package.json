@@ -1,0 +1,10 @@
+{
+  "name": "cf-manager-deploy-tools",
+  "private": true,
+  "dependencies": {
+    "wrangler": "4.170.0"
+  },
+  "overrides": {
+    "ws": "^8.23.0"
+  }
+}

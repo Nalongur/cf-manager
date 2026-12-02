@@ -31,6 +31,10 @@ inputs:
     description: '演示模式：保护部署账户（禁止编辑/删除等破坏性操作）'
     required: false
     default: 'true'
+  prebuilt:
+    description: '复用调用方准备的 Worker 产物与 Wrangler，并要求 Pages 项目已存在'
+    required: false
+    default: 'false'
 
 runs:
   using: composite
@@ -38,13 +42,24 @@ runs:
     # checkout 由调用方在工作流中执行（本地 action 需要先 checkout 才能 found action.yml）
 
     - name: Setup Node.js
+      if: inputs.prebuilt != 'true'
       uses: actions/setup-node@v5
       with:
         node-version: '22'
 
     - name: Install wrangler
+      if: inputs.prebuilt != 'true'
       shell: bash
       run: npm install -g wrangler
+
+    - name: Validate prebuilt deployment
+      if: inputs.prebuilt == 'true'
+      shell: bash
+      working-directory: worker
+      run: |
+        test -s public/index.html
+        test -s public/_worker.js
+        command -v wrangler >/dev/null
 
     - name: Resolve Cloudflare Account ID
       shell: bash
@@ -82,8 +97,7 @@ runs:
             "${CF_AUTH_ARGS[@]}"
         }
         DB_LIST=$(list_d1)
-        echo "=== CF REST API 查询 D1 数据库结果 ==="
-        echo "$DB_LIST" | jq -r '.result[]? | "\(.name)\t\(.uuid)"' 2>/dev/null | head -10 || { echo "API 返回异常，原始输出:"; echo "$DB_LIST"; }
+        jq -e '.success == true and (.result | type == "array")' <<< "$DB_LIST" >/dev/null
 
         # 按 name 精确匹配取 uuid
         get_db_id() {
@@ -269,8 +283,7 @@ runs:
           KV_LIST_FULL=$(list_kv)
         fi
 
-        echo "=== CF REST API 查询 KV namespace 结果 ==="
-        echo "$KV_LIST_FULL" | jq -r '.result[]? | "\(.title)\t\(.id)"' 2>/dev/null || { echo "API 返回异常，原始输出:"; echo "$KV_LIST_FULL"; }
+        jq -e '.success == true and (.result | type == "array")' <<< "$KV_LIST_FULL" >/dev/null
 
         KV_ID=$(echo "$KV_LIST_FULL" | jq -r --arg name "$KV_NAME" '.result[]? | select(.title==$name) | .id' 2>/dev/null | head -1 || echo "")
 
@@ -303,6 +316,7 @@ runs:
 
     # 恢复 worker 与 frontend 的 node_modules 缓存（与 CI 保持完全相同的 Cache Key，自动复用 CI 产出的缓存）
     - name: Cache worker node_modules
+      if: inputs.prebuilt != 'true'
       id: cache-worker
       uses: actions/cache@v5
       with:
@@ -310,6 +324,7 @@ runs:
         key: worker-node-${{ hashFiles('worker/package-lock.json') }}
 
     - name: Cache frontend node_modules
+      if: inputs.prebuilt != 'true'
       id: cache-frontend
       uses: actions/cache@v5
       with:
@@ -317,17 +332,19 @@ runs:
         key: frontend-node-${{ hashFiles('frontend/package-lock.json') }}
 
     - name: Install worker dependencies
-      if: steps.cache-worker.outputs.cache-hit != 'true'
+      if: inputs.prebuilt != 'true' && steps.cache-worker.outputs.cache-hit != 'true'
       working-directory: worker
       shell: bash
       run: npm ci
 
     - name: Build
+      if: inputs.prebuilt != 'true'
       working-directory: worker
       shell: bash
       run: node build.js
 
     - name: Create Pages project if not exists
+      if: inputs.prebuilt != 'true'
       shell: bash
       run: |
         PROJECT="${{ inputs.project_name }}"
@@ -425,7 +442,6 @@ runs:
           cf_auth_args || exit 1
           PROJECT_DETAILS=$(curl -s -X GET "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT_ID/pages/projects/${{ inputs.project_name }}" \
             "${CF_AUTH_ARGS[@]}")
-          echo "Project API response: $PROJECT_DETAILS"
           RAW_SUBDOMAIN=$(echo "$PROJECT_DETAILS" | jq -r '.result.subdomain // empty' | tr -d '\r\n')
           echo "RAW_SUBDOMAIN=[$RAW_SUBDOMAIN]"
           # 统一处理：API 返回的 subdomain 可能是前缀(mgrcf)或完整域名(mgrcf.pages.dev)，
