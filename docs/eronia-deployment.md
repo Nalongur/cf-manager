@@ -21,7 +21,7 @@
 3. `ENCRYPTION_KEY` 和 `API_SECRET` 使用独立生成的 32 字节随机值。`ENCRYPTION_KEY` 用于解开 D1 中存储的凭据，跨部署保持一致，备份与密钥分开保管。`production` Environment 中配置 `ERONIA_CF_API_TOKEN`、`ERONIA_ENCRYPTION_KEY`、`ERONIA_API_SECRET`。专用命名避免误启动上游工作流时读取生产凭据，Pages 运行时仍使用原版变量名称。运行时密钥的恢复副本以 Windows DPAPI 加密，存储在 `%LOCALAPPDATA%\Eronia\CFManager\production-credentials.json`，由原 Windows 用户在原电脑解密。更换电脑或迁移前，将加密密钥另存于自己的密码管理器。凭据不录入聊天、源码、命令参数或 Actions 手动输入。
 4. 本地新增 `.github/workflows/deploy-eronia.yml`。工作流先在无生产凭据的 job 构建，再在独立 job 使用锁定的 Wrangler 及上游部署脚本。固定 GitHub Actions 完整 SHA，关闭生产构建缓存和 Wrangler 遥测，缩小凭据的作用范围。向 `production` 添加两个非秘密变量 `CF_ACCOUNT_ID` 和 `CF_ACCESS_TEAM_DOMAIN`，并用 Environment 的部署引用规则仅允许审查通过的 `eronia-prod-*` 标签。工作流仅对个人 Fork 上该模式的标签发布。先对审查过的标签运行 `operation=prepare` 创建空 Pages 项目。绑定自定义域并启用 Access 后，同一标签运行 `operation=publish`。在默认分支可运行 `operation=verify` 构建和测试。发布前自动检查自定义域及实际 `pages.dev` 生产主机的 Access 登录跳转。预览通配保护由 Cloudflare 单独配置，部署后另行验收。[GitHub Actions 安全指引](https://docs.github.com/en/actions/reference/security/secure-use)
 5. 复用上游 D1 schema、版本化迁移和 Pages 上传流程。生产 `full_wipe=false`、`demo_mode=false`。`full_wipe` 分支会删除或清空数据，并将部署凭据加密写入应用账户。正常部署必须跳过这条路径，复用同一 D1/KV 绑定。部署后确认 `_migrations`、Pages 绑定和运行状况；故障重试前核对已创建资源及 schema 状态。
-6. 使用单独的日常 Token `Eronia CF Manager DNS Edit`。授予 `User Details:Read`（上游通过 `/user` 验证）、目标账户的 `Account Settings:Read`（用于账户发现时），以及仅作用于 `eronia.one` 的 `Zone:Read`、`DNS:Read` 和 `DNS:Edit`。上游保留多账户、DNS、Workers/Pages、D1/KV/R2、Tunnel、规则、用量、AI 和审计功能。账户级模块应使用独立凭据，按已获准的资源和用途接入。[上游账户权限说明](account-auth.md)
+6. 使用单独的日常 Token `Eronia CF Manager DNS Edit`。授予 `User Details:Read`（上游通过 `/user` 验证）、目标账户的 `Account Settings:Read`（用于账户发现时），以及仅作用于 `eronia.one` 的 `Zone:Read`、`DNS:Read` 和 `DNS:Edit`。另用 `Eronia CF Manager Operations Read` 接入同一 Cloudflare 账户的 Workers Scripts、Pages、D1、KV、Tunnel 和 Account Analytics，权限均为读取，另外具有验证与发现账户所需的读取权限。两个 Token 均有 90 天有效期。上游保留 R2、规则、AI 和 Browser Rendering，接入这些功能仍需对应权限或产品条件。[上游账户权限说明](account-auth.md)
 
 ## 安全核查
 
@@ -43,6 +43,7 @@
 - 重部署后复核主站、MII、NaCL、Render 门户均为 HTTPS `200`，`www.eronia.one` 仍 `301` 至主站。生产发布期间在 Cloudflare Billing 确认仍为全部三个免费订阅，本次未启用付费服务。
 - 2026-12-02 实测 CF Manager 的账户状态为 `Active`，单账户测试返回 `Connection test successful`。DNS 页面成功读取 `eronia.one` 的 10 条记录，含 5 条 CNAME、3 条 MX、2 条 TXT。确认可读 `console`、`www`、`mii` 和 `nacl`。验收未执行 DNS 写入。独立令牌有效期为 90 天，实际到期日以 Cloudflare 令牌管理页面为准。
 - 同日经用户授权，原地更新日常令牌权限和名称，令牌值继续使用。仅保留 `DNS:Edit` 的阶段出现域名列表为空。经用户确认同时保存该区域原有的 `DNS:Read` 后，重新读取到原来的 10 条记录。CF Manager 账户显示名称改为 `Eronia DNS`。编辑权限以 Cloudflare 已保存的策略为准，验收期间未执行 DNS 写入。
+- 已授权的 `Eronia Operations Read` 账户连接测试成功。Workers & Pages 显示一个活动的 Pages 项目 `eronia-cf-manager`，未显示独立的 Workers 脚本。Storage 能读取同名 KV 命名空间、D1 数据库和表列表。Tunnel 查询完成并返回空列表，没有实际隧道可验证。同步后 Dashboard 显示 Workers 请求量，操作日志也可读取。验收未执行 Cloudflare 资源写入或开通付费服务。
 
 ## 首次登录
 
